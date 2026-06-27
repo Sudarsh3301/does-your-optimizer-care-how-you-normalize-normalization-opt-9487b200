@@ -97,7 +97,7 @@ def main():
                  "(bounded-normalizer control) shows no such coupling.\n")
     lines.append(f"**Minimal config:** Llama-style decoder, dim=384, 6 layers, 6 heads / 2 KV "
                  f"(GQA), SwiGLU, RoPE; seq 512, ~{results['derf_muon']['params_M']:.0f}M params; "
-                 f"{STEPS} steps; AdamW LR 3e-4, Muon LR 0.02 (paper's LRs). Single GPU.\n")
+                 f"{STEPS} steps; AdamW LR 1e-4, Muon LR 0.02 (~5x ratio). Single GPU.\n")
 
     verdict = "REPRODUCED" if claim_ok else "NOT REPRODUCED"
     lines.append(f"## Verdict: {verdict}\n")
