@@ -13,7 +13,7 @@ from data import build_token_stream, Batcher
 ART = ".openresearch/artifacts"
 
 
-def build_optimizers(model, opt_kind, adamw_lr=3e-4, muon_lr=0.02):
+def build_optimizers(model, opt_kind, adamw_lr=1.5e-4, muon_lr=0.008):
     """Returns list of optimizers. For Muon: 2D matrices -> Muon, rest -> AdamW.
     For AdamW: everything -> AdamW."""
     decay, nodecay, matrix = [], [], []
