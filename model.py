@@ -169,16 +169,27 @@ class Block(nn.Module):
 
 class Transformer(nn.Module):
     def __init__(self, vocab, dim=384, n_layers=6, n_heads=6, n_kv_heads=2,
-                 hidden=1024, max_seq=512, norm_kind="rmsnorm", residual_scale=None):
+                 hidden=1024, max_seq=512, norm_kind="rmsnorm", residual_scale=None,
+                 emb_scale=None):
         super().__init__()
         self.norm_kind = norm_kind
         # Keep the pre-norm residual stream from growing out of erf/tanh's useful
         # regime: scale each residual branch by 1/sqrt(2*n_layers). RMSNorm is
         # scale-invariant so this is harmless for it; for Derf/DyT it keeps the
-        # input to the bounded function near unit scale at init (paper's regime).
+        # input to the bounded function from exploding at init (paper's regime).
         if residual_scale is None:
             residual_scale = (2.0 * n_layers) ** -0.5
         self.residual_scale = residual_scale
+        # The residual stream starts as the *embedding* (init std 0.02), so without
+        # rescaling erf input starts at ~0.01 (near-dead). Scale the embedding on
+        # the input path only (lm_head stays unscaled) so the residual stream — and
+        # thus erf's input — starts near unit scale (~1.5), i.e. in erf's USEFUL
+        # regime. From there, AdamW keeps Derf near-useful while Muon's faster
+        # weight growth over-saturates it (the paper's coupling). RMSNorm is
+        # scale-invariant so emb_scale is harmless for it.
+        if emb_scale is None:
+            emb_scale = 1.5 / 0.02  # -> residual-stream std ~1.5 at init
+        self.emb_scale = float(emb_scale)
         self.tok_emb = nn.Embedding(vocab, dim)
         self.blocks = nn.ModuleList([
             Block(dim, n_heads, n_kv_heads, hidden, norm_kind, residual_scale)
@@ -199,7 +210,7 @@ class Transformer(nn.Module):
             nn.init.normal_(m.weight, std=0.02)
 
     def forward(self, idx, targets=None):
-        x = self.tok_emb(idx)
+        x = self.tok_emb(idx) * self.emb_scale
         for blk in self.blocks:
             x = blk(x, self.rope_cos, self.rope_sin)
         x = self.final_norm(x)
