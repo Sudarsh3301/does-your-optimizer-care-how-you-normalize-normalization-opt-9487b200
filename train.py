@@ -134,12 +134,19 @@ def main():
             val_loss = evaluate(model, val_batches)
             val_ppl = math.exp(min(val_loss, 20))
             alphas = model.alpha_trajectory()
+            in_std, sat = model.diagnostics()
             rec = {"step": step, "val_loss": val_loss, "val_ppl": val_ppl,
                    "train_loss": accum_loss, "alphas": alphas,
-                   "alpha_mean": float(np.mean(alphas))}
+                   "alpha_mean": float(np.mean(alphas)),
+                   "erf_in_std": in_std, "sat_frac": sat,
+                   "sat_mean": float(np.mean(sat)) if sat else 0.0,
+                   "erf_in_std_mean": float(np.mean(in_std)) if in_std else 0.0}
             log.append(rec)
+            extra = ""
+            if sat:
+                extra = f" sat {np.mean(sat)*100:.0f}% in_std {np.mean(in_std):.2f}"
             print(f"[{tag}] step {step:4d} val_loss {val_loss:.4f} val_ppl {val_ppl:8.2f} "
-                  f"alpha_mean {np.mean(alphas):.3f}", flush=True)
+                  f"alpha_mean {np.mean(alphas):.3f}{extra}", flush=True)
 
     elapsed = time.time() - t0
     final = log[-1]

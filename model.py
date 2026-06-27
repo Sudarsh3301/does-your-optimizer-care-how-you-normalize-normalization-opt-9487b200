@@ -41,11 +41,19 @@ class Derf(nn.Module):
         self.shift = nn.Parameter(torch.zeros(1))
         self.gamma = nn.Parameter(torch.ones(dim))
         self.beta = nn.Parameter(torch.zeros(dim))
+        # diagnostics (updated each forward, read out by the trainer)
+        self.last_input_std = 0.0
+        self.last_sat_frac = 0.0
 
     def forward(self, x):
         dt = x.dtype
         x = x.float()
-        out = self.gamma.float() * torch.erf(self.alpha.float() * x + self.shift.float()) + self.beta.float()
+        arg = self.alpha.float() * x + self.shift.float()
+        with torch.no_grad():
+            self.last_input_std = float(arg.std().detach().cpu())
+            # "saturated": |erf(arg)| > 0.99  <=>  |arg| > 1.82
+            self.last_sat_frac = float((arg.abs() > 1.82).float().mean().detach().cpu())
+        out = self.gamma.float() * torch.erf(arg) + self.beta.float()
         return out.to(dt)
 
 
@@ -59,11 +67,18 @@ class DyT(nn.Module):
         self.alpha = nn.Parameter(torch.tensor(float(alpha_init)))
         self.gamma = nn.Parameter(torch.ones(dim))
         self.beta = nn.Parameter(torch.zeros(dim))
+        self.last_input_std = 0.0
+        self.last_sat_frac = 0.0
 
     def forward(self, x):
         dt = x.dtype
         x = x.float()
-        out = self.gamma.float() * torch.tanh(self.alpha.float() * x) + self.beta.float()
+        arg = self.alpha.float() * x
+        with torch.no_grad():
+            self.last_input_std = float(arg.std().detach().cpu())
+            # tanh 99% at |arg| > 2.65
+            self.last_sat_frac = float((arg.abs() > 2.65).float().mean().detach().cpu())
+        out = self.gamma.float() * torch.tanh(arg) + self.beta.float()
         return out.to(dt)
 
 
@@ -138,27 +153,36 @@ class SwiGLU(nn.Module):
 
 
 class Block(nn.Module):
-    def __init__(self, dim, n_heads, n_kv_heads, hidden, norm_kind):
+    def __init__(self, dim, n_heads, n_kv_heads, hidden, norm_kind, residual_scale=1.0):
         super().__init__()
         self.attn_norm = make_norm(norm_kind, dim, "attn")
         self.attn = Attention(dim, n_heads, n_kv_heads)
         self.ffn_norm = make_norm(norm_kind, dim, "ffn")
         self.mlp = SwiGLU(dim, hidden)
+        self.rs = residual_scale
 
     def forward(self, x, cos, sin):
-        x = x + self.attn(self.attn_norm(x), cos, sin)
-        x = x + self.mlp(self.ffn_norm(x))
+        x = x + self.rs * self.attn(self.attn_norm(x), cos, sin)
+        x = x + self.rs * self.mlp(self.ffn_norm(x))
         return x
 
 
 class Transformer(nn.Module):
     def __init__(self, vocab, dim=384, n_layers=6, n_heads=6, n_kv_heads=2,
-                 hidden=1024, max_seq=512, norm_kind="rmsnorm"):
+                 hidden=1024, max_seq=512, norm_kind="rmsnorm", residual_scale=None):
         super().__init__()
         self.norm_kind = norm_kind
+        # Keep the pre-norm residual stream from growing out of erf/tanh's useful
+        # regime: scale each residual branch by 1/sqrt(2*n_layers). RMSNorm is
+        # scale-invariant so this is harmless for it; for Derf/DyT it keeps the
+        # input to the bounded function near unit scale at init (paper's regime).
+        if residual_scale is None:
+            residual_scale = (2.0 * n_layers) ** -0.5
+        self.residual_scale = residual_scale
         self.tok_emb = nn.Embedding(vocab, dim)
         self.blocks = nn.ModuleList([
-            Block(dim, n_heads, n_kv_heads, hidden, norm_kind) for _ in range(n_layers)
+            Block(dim, n_heads, n_kv_heads, hidden, norm_kind, residual_scale)
+            for _ in range(n_layers)
         ])
         self.final_norm = make_norm(norm_kind, dim, "attn")
         self.lm_head = nn.Linear(dim, vocab, bias=False)
@@ -192,3 +216,14 @@ class Transformer(nn.Module):
             a = blk.attn_norm.alpha
             out.append(float(a.detach().float().mean().cpu()))
         return out
+
+    def diagnostics(self):
+        """Per-block erf/tanh input std and saturation fraction (ffn_norm),
+        captured on the most recent forward. Empty for RMSNorm."""
+        std, sat = [], []
+        for blk in self.blocks:
+            n = blk.ffn_norm
+            if hasattr(n, "last_input_std"):
+                std.append(n.last_input_std)
+                sat.append(n.last_sat_frac)
+        return std, sat

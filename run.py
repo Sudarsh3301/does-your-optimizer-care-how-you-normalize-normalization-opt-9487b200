@@ -144,6 +144,22 @@ def main():
     lines.append(fmt_alpha_traj(results))
     lines.append("")
 
+    # saturation mechanism evidence
+    lines.append("\n## Mechanism: erf/tanh saturation under Muon vs AdamW\n")
+    lines.append("Paper: Muon's faster weight growth drives Derf into erf saturation "
+                 "(~83% Muon vs ~10% AdamW at layer 15, step 950); DyT saturates far less.\n")
+    lines.append("| cell | final erf/tanh input std | final saturation % |")
+    lines.append("|---|---|---|")
+    for tag in ["derf_adamw", "derf_muon", "dyt_adamw", "dyt_muon"]:
+        last = results[tag]["eval_log"][-1]
+        lines.append(f"| {tag} | {last.get('erf_in_std_mean', 0):.2f} | "
+                     f"{last.get('sat_mean', 0)*100:.1f}% |")
+    lines.append("")
+    derf_sat_a = results["derf_adamw"]["eval_log"][-1].get("sat_mean", 0) * 100
+    derf_sat_m = results["derf_muon"]["eval_log"][-1].get("sat_mean", 0) * 100
+    lines.append(f"- Derf saturation: AdamW {derf_sat_a:.0f}% vs Muon {derf_sat_m:.0f}% "
+                 f"(paper: 10% vs 83%).\n")
+
     # alpha drop summary
     lines.append("\n### α self-correction summary (mean over layers)\n")
     lines.append("| cell | initial α | final α | % drop |")
